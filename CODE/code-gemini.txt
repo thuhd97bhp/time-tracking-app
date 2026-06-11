@@ -1,0 +1,163 @@
+import { useState, useEffect } from 'react';
+import { supabase } from './supabaseClient';
+import { PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { COLORS } from './lib/constants'; // Nhập màu sắc từ file constants.js vừa tạo
+
+function App() {
+  const [activeTab, setActiveTab] = useState('tracker');
+  const [activeTask, setActiveTask] = useState(null);
+  const [currentLogId, setCurrentLogId] = useState(null);
+  const [logs, setLogs] = useState([]);
+  
+  const [manualTask, setManualTask] = useState("");
+  const [manualStart, setManualStart] = useState("");
+  const [manualEnd, setManualEnd] = useState("");
+  const [reportFilter, setReportFilter] = useState('day'); 
+
+  const fetchLogs = async () => {
+    const { data, error } = await supabase
+      .from('TimeLogs')
+      .select('*')
+      .order('start_time', { ascending: false });
+    if (error) console.error("Lỗi lấy dữ liệu:", error);
+    else setLogs(data || []);
+  };
+
+  useEffect(() => { fetchLogs(); }, []);
+
+  const startTask = async (taskName, taskId = 1) => { // Cập nhật có task_id
+    const now = new Date();
+    setActiveTask(taskName);
+
+    const { data, error } = await supabase
+      .from('TimeLogs')
+      .insert([{ 
+        task_name: taskName, 
+        task_id: taskId, // Lưu thêm task_id vào database
+        start_time: now.toISOString(),
+        created_at: now.toISOString(),
+        is_manual: false
+      }])
+      .select();
+
+    if (error) {
+      alert("Lỗi lưu DB: " + error.message);
+    } else if (data) {
+      setCurrentLogId(data[0].id);
+      fetchLogs();
+    }
+  };
+
+  const stopTask = async () => {
+    const now = new Date();
+    if (currentLogId) {
+      await supabase
+        .from('TimeLogs')
+        .update({ end_time: now.toISOString() })
+        .eq('id', currentLogId);
+      fetchLogs();
+    }
+    setActiveTask(null);
+    setCurrentLogId(null);
+  };
+
+  const saveManual = async () => {
+    const { error } = await supabase
+      .from('TimeLogs')
+      .insert([{ 
+        task_name: manualTask, 
+        start_time: new Date(manualStart).toISOString(), 
+        end_time: new Date(manualEnd).toISOString(),
+        created_at: new Date().toISOString(),
+        is_manual: true 
+      }]);
+    if (error) alert("Lỗi: " + error.message);
+    else {
+      fetchLogs();
+      alert("Đã lưu thủ công!");
+      setManualTask(""); setManualStart(""); setManualEnd("");
+    }
+  };
+
+  const getChartData = () => {
+    const now = new Date();
+    const filtered = logs.filter(log => {
+      const logDate = new Date(log.start_time);
+      if (reportFilter === 'day') return logDate.toDateString() === now.toDateString();
+      if (reportFilter === 'week') {
+        const weekAgo = new Date(now);
+        weekAgo.setDate(now.getDate() - 7);
+        return logDate >= weekAgo;
+      }
+      return true;
+    });
+
+    const summary = filtered.reduce((acc, log) => {
+      if (log.end_time) {
+        const duration = (new Date(log.end_time) - new Date(log.start_time)) / (1000 * 60 * 60);
+        acc[log.task_name] = (acc[log.task_name] || 0) + duration;
+      }
+      return acc;
+    }, {});
+    
+    return Object.entries(summary).map(([name, value]) => ({ name, value: parseFloat(value.toFixed(2)) }));
+  };
+
+  const data = getChartData();
+
+  return (
+    <div className="p-6 max-w-2xl mx-auto font-sans">
+      <h1 className="text-3xl font-bold mb-6 text-center">Ứng dụng Theo dõi Thời gian</h1>
+      
+      <div className="flex justify-center gap-4 mb-6">
+        <button onClick={() => setActiveTab('tracker')} className={`px-6 py-2 rounded-full font-semibold ${activeTab === 'tracker' ? 'bg-blue-600 text-white' : 'bg-gray-200'}`}>Ghi nhận</button>
+        <button onClick={() => setActiveTab('reports')} className={`px-6 py-2 rounded-full font-semibold ${activeTab === 'reports' ? 'bg-blue-600 text-white' : 'bg-gray-200'}`}>Báo cáo</button>
+      </div>
+
+      {activeTab === 'tracker' ? (
+        <div>
+          <div className="text-center mb-8">
+            {activeTask ? (
+              <button onClick={stopTask} className="px-8 py-4 bg-red-500 text-white rounded-xl text-xl font-bold">Kết thúc {activeTask}</button>
+            ) : (
+              <div className="space-x-4">
+                <button onClick={() => startTask("Làm việc", 1)} className="px-6 py-3 bg-blue-500 text-white rounded hover:bg-blue-600">Làm việc</button>
+                <button onClick={() => startTask("Học tập", 2)} className="px-6 py-3 bg-green-500 text-white rounded hover:bg-green-600">Học tập</button>
+              </div>
+            )}
+          </div>
+          
+          <div className="p-4 bg-gray-50 rounded-lg text-left border">
+            <h2 className="font-bold mb-2">Nhập thủ công:</h2>
+            <input className="block w-full p-2 mb-2 border rounded" placeholder="Tên việc" value={manualTask} onChange={e => setManualTask(e.target.value)} />
+            <input type="datetime-local" className="block w-full p-2 mb-2 border rounded" value={manualStart} onChange={e => setManualStart(e.target.value)} />
+            <input type="datetime-local" className="block w-full p-2 mb-2 border rounded" value={manualEnd} onChange={e => setManualEnd(e.target.value)} />
+            <button onClick={saveManual} className="w-full py-2 bg-purple-500 text-white rounded hover:bg-purple-600">Lưu vào lịch sử</button>
+          </div>
+        </div>
+      ) : (
+        <div className="p-4 border rounded shadow">
+          <select onChange={(e) => setReportFilter(e.target.value)} className="mb-4 p-2 border rounded w-full">
+            <option value="day">Hôm nay</option>
+            <option value="week">7 ngày qua</option>
+            <option value="all">Tất cả</option>
+          </select>
+          
+          <div style={{ width: '100%', height: '300px' }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie data={data} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80} label>
+                  {data.map((entry, index) => <Cell key={index} fill={COLORS[index % COLORS.length]} />)}
+                </Pie>
+                <Tooltip />
+                <Legend />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
